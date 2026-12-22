@@ -180,9 +180,10 @@ type Event struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-const keepEvents = 1000
+// KeepEvents is how many events the activity list keeps.
+const KeepEvents = 1000
 
-// Log adds events, keeping the latest 1000.
+// Log adds events and drops the oldest ones above KeepEvents.
 func (d *DB) Log(events ...Event) error {
 	if len(events) == 0 {
 		return nil
@@ -197,7 +198,7 @@ func (d *DB) Log(events ...Event) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM activity WHERE id <= (SELECT max(id) FROM activity) - ?", keepEvents); err != nil {
+	if _, err := tx.Exec("DELETE FROM activity WHERE id <= (SELECT max(id) FROM activity) - ?", KeepEvents); err != nil {
 		return err
 	}
 	return tx.Commit()

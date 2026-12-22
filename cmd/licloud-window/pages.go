@@ -13,6 +13,7 @@ import (
 	"codeberg.org/puregotk/puregotk/v4/gobject"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 
+	"github.com/biomassa/licloud/internal/activity"
 	"github.com/biomassa/licloud/internal/daemon"
 	"github.com/biomassa/licloud/internal/engine"
 	"github.com/biomassa/licloud/internal/ipc"
@@ -45,6 +46,8 @@ type mainView struct {
 
 	activity *gtk.Box
 	newest   int64
+	lines    []activity.Line
+	shown    int // how many of the lines are on the page
 
 	base     *adw.ActionRow
 	account  *gtk.Box
@@ -55,7 +58,7 @@ func newMain(u *ui) *mainView {
 	m := &mainView{u: u, byID: map[string]*folderRow{}}
 	m.stack = gtk.NewStack()
 	m.stack.AddNamed(m.foldersPage(), "folders")
-	m.activity = vbox(0)
+	m.activity, m.shown = vbox(0), pageLines
 	m.stack.AddNamed(page(&m.activity.Widget), "activity")
 	m.stack.AddNamed(m.settingsPage(), "settings")
 	m.account = vbox(18)
@@ -353,6 +356,9 @@ func (m *mainView) applyProblems(s daemon.Status) {
 
 // ── activity ────────────────────────────────────────────────────────────────
 
+// How many lines the page shows at first, and adds with Show more.
+const pageLines = 200
+
 // What happened to a file, its icon and the icon's colour.
 var did = map[string][3]string{
 	string(engine.Upload):      {"Uploaded", "licloud-upload-symbolic", "uploaded"},
@@ -378,36 +384,83 @@ func (m *mainView) loadActivity() {
 			return
 		}
 		m.newest = newest
-		empty(m.activity)
-		if len(ev) == 0 {
-			m.activity.Append(&label("Synced files appear here.", "dim-label").Widget)
-			return
-		}
-		names := map[string]string{}
+		names, ardia := map[string]string{}, map[string]bool{}
 		for _, f := range m.u.st.Folders {
-			names[f.ID] = f.Path + "/"
+			names[f.ID], ardia[f.ID] = f.Path, f.IsArdia()
 		}
-		var g *adw.PreferencesGroup
-		day := ""
-		for _, e := range ev {
-			at := time.UnixMilli(e.At)
-			if d := dayName(at, time.Now()); d != day {
-				day = d
-				g = group(d, "")
-				if m.activity.GetFirstChild() != nil {
-					g.SetMarginTop(18)
-				}
-				m.activity.Append(&g.Widget)
-			}
-			what := did[e.Kind]
-			r := row(path.Base(e.Key), what[0]+" · "+names[e.Pair]+strings.TrimSuffix(e.Key, path.Base(e.Key)))
-			i := icon(what[1], strings.Fields(what[2])...)
-			i.SetPixelSize(20)
-			r.AddPrefix(&i.Widget)
-			r.AddSuffix(&label(at.Format("15:04"), "dim-label").Widget)
-			g.Add(&r.Widget)
-		}
+		m.lines = activity.Lines(ev, ardia)
+		m.showActivity(names)
 	})
+}
+
+// showActivity fills the page with the newest lines, up to m.shown.
+func (m *mainView) showActivity(names map[string]string) {
+	empty(m.activity)
+	if len(m.lines) == 0 {
+		m.activity.Append(&label("Synced files appear here.", "dim-label").Widget)
+		return
+	}
+	var g *adw.PreferencesGroup
+	day := ""
+	add := func(l activity.Line) {
+		at := time.UnixMilli(l.At)
+		if d := dayName(at, time.Now()); d != day {
+			day = d
+			g = group(d, "")
+			if m.activity.GetFirstChild() != nil {
+				g.SetMarginTop(18)
+			}
+			m.activity.Append(&g.Widget)
+		}
+		what := did[l.Kind]
+		title, text := path.Base(l.Key), what[0]+" · "+names[l.Pair]+"/"+strings.TrimSuffix(l.Key, path.Base(l.Key))
+		if l.Up+l.Down > 0 {
+			title, text = names[l.Pair], counts(l.Up, l.Down)
+			if l.Up > 0 && l.Down > 0 {
+				what = [3]string{"", "emblem-synchronizing-symbolic", ""}
+			}
+		}
+		r := row(title, text)
+		i := icon(what[1], strings.Fields(what[2])...)
+		i.SetPixelSize(20)
+		r.AddPrefix(&i.Widget)
+		r.AddSuffix(&label(at.Format("15:04"), "dim-label").Widget)
+		g.Add(&r.Widget)
+	}
+	// Rows are added below the ones already there, so that Show more leaves
+	// the page where it is.
+	done := 0
+	var more *gtk.Button
+	fill := func() {
+		for ; done < min(m.shown, len(m.lines)); done++ {
+			add(m.lines[done])
+		}
+		if done < len(m.lines) {
+			m.activity.Append(&more.Widget)
+		}
+	}
+	more = button("Show more", func() {
+		m.shown += pageLines
+		m.u.win.SetFocus(nil) // or the focus would move to the top, and the page with it
+		more.Ref()
+		m.activity.Remove(&more.Widget)
+		fill()
+		more.Unref()
+	})
+	more.SetHalign(gtk.AlignCenterValue)
+	more.SetMarginTop(18)
+	fill()
+}
+
+func counts(up, down int) string {
+	var s []string
+	if up > 0 {
+		s = append(s, fmt.Sprintf("%d uploaded", up))
+	}
+	if down > 0 {
+		s = append(s, fmt.Sprintf("%d downloaded", down))
+	}
+	return strings.Join(s, " · ")
 }
 
 func dayName(t, now time.Time) string {

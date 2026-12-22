@@ -18,6 +18,7 @@ import (
 	"github.com/biomassa/licloud/internal/apple"
 	"github.com/biomassa/licloud/internal/config"
 	"github.com/biomassa/licloud/internal/daemon"
+	"github.com/biomassa/licloud/internal/state"
 )
 
 // Listen opens the control socket. It fails if another licloud is running.
@@ -109,7 +110,7 @@ func Serve(l net.Listener, d *daemon.Daemon, window func(page string), page func
 	on("base", func(ctx context.Context, a Args) (any, error) { return nil, d.SetBase(ctx, a.Path, a.Yes) })
 	on("deletions", func(_ context.Context, a Args) (any, error) { return nil, d.AnswerDeletions(a.ID, a.Yes) })
 	on("large", func(_ context.Context, a Args) (any, error) { return nil, d.AnswerLarge(a.ID, a.Key, a.Yes) })
-	on("recent", func(context.Context, Args) (any, error) { return d.Recent(200) })
+	on("recent", func(context.Context, Args) (any, error) { return d.Recent(state.KeepEvents) })
 	on("limits", func(_ context.Context, a Args) (any, error) { return nil, d.SetLimits(a.Limits) })
 	on("autostart", func(_ context.Context, a Args) (any, error) { return daemon.Autostart(), nil })
 	on("set-autostart", func(_ context.Context, a Args) (any, error) { return nil, daemon.SetAutostart(a.Yes) })
