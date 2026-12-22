@@ -91,7 +91,7 @@ func newHTTP() *http.Client {
 			DialContext:           d.DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: stallTimeout,
-			MaxIdleConnsPerHost:   4,
+			MaxIdleConnsPerHost:   8,                // as many as are listed at once
 			IdleConnTimeout:       30 * time.Second, // drop connections between checks
 			// HTTP/1.1 only, like the client Apple is known to accept.
 			Protocols: func() *http.Protocols { p := new(http.Protocols); p.SetHTTP1(true); return p }(),

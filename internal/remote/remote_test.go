@@ -205,7 +205,7 @@ func TestTwoComputers(t *testing.T) {
 	}
 	c.lists = 0
 	a.sync()
-	if c.lists > 5 {
+	if c.lists > 12 { // the widest level holds 60 folders: 8 requests at once
 		t.Errorf("an idle check of 65 folders took %d requests", c.lists)
 	}
 	b.write("dir1/file.txt", "CONTENT 1")

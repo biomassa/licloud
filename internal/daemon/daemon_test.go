@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,5 +314,34 @@ func TestPassingServerErrorIsNotAFailure(t *testing.T) {
 	}
 	if fs := r.f.Files("Documents"); len(fs) != 1 || fs["big.bin"] != "stored anyway" {
 		t.Fatal("duplicated or lost", fs)
+	}
+}
+
+// A slow folder must not keep the ones after it waiting.
+func TestNextIsFair(t *testing.T) {
+	now := time.Now()
+	ago := func(s int) time.Time { return now.Add(-time.Duration(s) * time.Second) }
+	mk := func(due, dirty, last time.Time) *folder { return &folder{due: due, dirty: dirty, last: last} }
+	never := time.Time{}
+	for name, c := range map[string]struct {
+		folders []*folder
+		want    int // -1: sleep
+		full    bool
+		wait    time.Duration
+	}{
+		"new folder after overdue ones": {[]*folder{mk(ago(60), never, never), mk(ago(5), never, never), mk(never, never, never)}, 2, true, 0},
+		"longest wait":                  {[]*folder{mk(ago(5), never, never), mk(ago(60), never, never)}, 1, true, 0},
+		"local change waits its turn":   {[]*folder{mk(ago(-60), ago(5), never), mk(ago(30), never, never)}, 1, true, 0},
+		"local change":                  {[]*folder{mk(ago(-60), never, never), mk(ago(-60), ago(5), never)}, 1, false, 0},
+		"local change ran just now":     {[]*folder{mk(ago(-60), ago(5), ago(5))}, -1, false, 10 * time.Second},
+		"change and check both due":     {[]*folder{mk(ago(5), ago(9), never)}, 0, true, 0},
+		"nothing due":                   {[]*folder{mk(ago(-60), never, never), mk(ago(-20), never, never)}, -1, false, 20 * time.Second},
+	} {
+		d := &Daemon{cfg: config.Config{AppleID: "x"}, folders: c.folders}
+		f, full, wait := d.next(now)
+		got := slices.Index(c.folders, f)
+		if got != c.want || full != c.full || wait != c.wait {
+			t.Errorf("%s: folder %d, full %v, wait %v", name, got, full, wait)
+		}
 	}
 }

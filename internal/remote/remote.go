@@ -68,7 +68,12 @@ func badName(n string) bool {
 	return n == "." || n == ".." || len(n) > 255 || strings.ContainsAny(n, "/\x00")
 }
 
-const parallelLists = 3
+// Apple needs about as long for each folder in a request as for a request of its
+// own, so a wide tree is listed by several small requests at once.
+const (
+	parallelLists = 8
+	listSize      = 10 // folders in one request, at most
+)
 
 // Scan implements engine.Remote.
 func (f *Folder) Scan(ctx context.Context) (*engine.RemoteScan, error) {
@@ -128,7 +133,7 @@ func (f *Folder) Scan(ctx context.Context) (*engine.RemoteScan, error) {
 	for len(next) > 0 {
 		level := next
 		next = nil
-		const size = 25
+		size := min((len(level)+parallelLists-1)/parallelLists, listSize)
 		chunks := slices.Collect(slices.Chunk(level, size))
 		got := make([][][]apple.Item, len(chunks))
 		errs := make([]error, len(chunks))

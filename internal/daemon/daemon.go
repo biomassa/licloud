@@ -258,31 +258,36 @@ func (d *Daemon) Run(ctx context.Context) {
 	}
 }
 
-// next picks the folder to sync now, or how long to sleep.
+// next picks the folder to sync now, or how long to sleep. The folder that has
+// waited longest goes first: in a fixed order, a slow folder and the ones before
+// it could keep the last one waiting forever.
 func (d *Daemon) next(now time.Time) (*folder, bool, time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	wait := 24 * time.Hour
 	if d.cfg.Paused || d.cfg.AppleID == "" || d.checked && !d.signed {
-		return nil, false, wait
+		return nil, false, 24 * time.Hour
 	}
+	var first *folder
+	at := now.Add(24 * time.Hour)
 	for _, f := range d.folders {
-		if !f.due.After(now) {
-			return f, true, 0
-		}
-		wait = min(wait, f.due.Sub(now))
+		ready := f.due
 		if !f.dirty.IsZero() && f.faults == 0 {
-			at := f.dirty
-			if e := f.last.Add(minLocal); e.After(at) {
-				at = e
+			local := f.dirty
+			if e := f.last.Add(minLocal); e.After(local) {
+				local = e
 			}
-			if !at.After(now) {
-				return f, false, 0
+			if local.Before(ready) {
+				ready = local
 			}
-			wait = min(wait, at.Sub(now))
+		}
+		if ready.Before(at) {
+			first, at = f, ready
 		}
 	}
-	return nil, false, wait
+	if first == nil || at.After(now) {
+		return nil, false, at.Sub(now)
+	}
+	return first, !first.due.After(now), 0
 }
 
 // ardiaRunning checks the process that holds Ardia's lock file.
@@ -393,8 +398,9 @@ func (d *Daemon) cycle(parent context.Context, f *folder, full bool) {
 	d.mu.Unlock()
 
 	res, err := d.sync(ctx, f, full)
+	first := full && f.st.Checked == 0 // only this loop changes it
 	d.finish(ctx, f, full, res, err)
-	if res != nil && (len(res.Done) > 0 || full && f.faults == 0 && f.st.Checked == 0) {
+	if res != nil && (len(res.Done) > 0 || first) {
 		debug.FreeOSMemory() // hand a busy cycle's memory back
 	}
 }
