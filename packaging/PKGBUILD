@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Tray client that syncs chosen iCloud Drive folders"
 arch=(x86_64 aarch64)
 url="https://github.com/biomassa/licloud"
-license=(custom)
+license=(MIT)
 depends=(glibc gtk4 libadwaita dbus org.freedesktop.secrets xdg-utils)
 makedepends=(go)
 options=(!debug)
@@ -24,5 +24,5 @@ package() {
 	install -Dm644 -t "$pkgdir/usr/share/applications" io.github.biomassa.licloud.desktop
 	install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" io.github.biomassa.licloud.svg
 	install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/actions" licloud-{upload,download}-symbolic.svg
-	install -Dm644 ../LICENSE.pyicloud "$pkgdir/usr/share/licenses/licloud/LICENSE.pyicloud"
+	install -Dm644 -t "$pkgdir/usr/share/licenses/licloud" ../LICENSE ../LICENSE.pyicloud
 }
