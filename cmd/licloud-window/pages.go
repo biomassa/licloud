@@ -353,9 +353,10 @@ func (m *mainView) applyProblems(s daemon.Status) {
 
 // ── activity ────────────────────────────────────────────────────────────────
 
-var did = map[string][2]string{
-	string(engine.Upload):      {"Uploaded", "go-up-symbolic"},
-	string(engine.Download):    {"Downloaded", "go-down-symbolic"},
+// What happened to a file, its icon and the icon's colour.
+var did = map[string][3]string{
+	string(engine.Upload):      {"Uploaded", "licloud-upload-symbolic", "uploaded"},
+	string(engine.Download):    {"Downloaded", "licloud-download-symbolic", "downloaded"},
 	string(engine.Conflict):    {"Kept both versions", "edit-copy-symbolic"},
 	string(engine.TrashLocal):  {"Moved to the trash here", "user-trash-symbolic"},
 	string(engine.TrashRemote): {"Moved to the trash on iCloud", "user-trash-symbolic"},
@@ -400,7 +401,9 @@ func (m *mainView) loadActivity() {
 			}
 			what := did[e.Kind]
 			r := row(path.Base(e.Key), what[0]+" · "+names[e.Pair]+strings.TrimSuffix(e.Key, path.Base(e.Key)))
-			r.AddPrefix(&icon(what[1]).Widget)
+			i := icon(what[1], strings.Fields(what[2])...)
+			i.SetPixelSize(20)
+			r.AddPrefix(&i.Widget)
 			r.AddSuffix(&label(at.Format("15:04"), "dim-label").Widget)
 			g.Add(&r.Widget)
 		}

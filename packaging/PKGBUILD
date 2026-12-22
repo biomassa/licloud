@@ -1,6 +1,6 @@
 # Builds from the working tree: run makepkg in this folder.
 pkgname=licloud
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Tray client that syncs chosen iCloud Drive folders"
 arch=(x86_64 aarch64)
@@ -23,5 +23,6 @@ package() {
 	install -Dm644 -t "$pkgdir/usr/lib/systemd/user" licloud.service
 	install -Dm644 -t "$pkgdir/usr/share/applications" io.github.biomassa.licloud.desktop
 	install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" io.github.biomassa.licloud.svg
+	install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/actions" licloud-{upload,download}-symbolic.svg
 	install -Dm644 ../LICENSE.pyicloud "$pkgdir/usr/share/licenses/licloud/LICENSE.pyicloud"
 }

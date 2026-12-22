@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"codeberg.org/puregotk/puregotk/v4/adw"
+	"codeberg.org/puregotk/puregotk/v4/gdk"
 	"codeberg.org/puregotk/puregotk/v4/gio"
 	"codeberg.org/puregotk/puregotk/v4/gtk"
 	"codeberg.org/puregotk/puregotk/v4/pango"
@@ -49,6 +50,15 @@ func button(text string, fn func(), classes ...string) *gtk.Button {
 	cb := func(gtk.Button) { fn() }
 	b.ConnectClicked(&cb)
 	return b
+}
+
+// colours adds the two colours the theme has no fixed class for: its accent may
+// be any colour. Both follow the light and dark styles.
+func colours() {
+	p := gtk.NewCssProvider()
+	p.LoadFromString(`.uploaded { color: oklab(from var(--accent-blue) var(--standalone-color-oklab)); }
+.downloaded { color: oklab(from var(--accent-green) var(--standalone-color-oklab)); }`)
+	gtk.StyleContextAddProviderForDisplay(gdk.DisplayGetDefault(), p, uint32(gtk.STYLE_PROVIDER_PRIORITY_APPLICATION))
 }
 
 func icon(name string, classes ...string) *gtk.Image {
