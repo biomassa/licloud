@@ -1,6 +1,6 @@
 # Builds from the working tree: run makepkg in this folder.
 pkgname=licloud
-pkgver=0.1.3
+pkgver=0.1.4
 pkgrel=1
 pkgdesc="Tray client that syncs chosen iCloud Drive folders"
 arch=(x86_64 aarch64)

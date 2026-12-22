@@ -416,14 +416,15 @@ func (m *mainView) showActivity(names map[string]string) {
 		title, text := path.Base(l.Key), what[0]+" · "+names[l.Pair]+"/"+strings.TrimSuffix(l.Key, path.Base(l.Key))
 		if l.Up+l.Down > 0 {
 			title, text = names[l.Pair], counts(l.Up, l.Down)
-			if l.Up > 0 && l.Down > 0 {
-				what = [3]string{"", "emblem-synchronizing-symbolic", ""}
-			}
 		}
 		r := row(title, text)
-		i := icon(what[1], strings.Fields(what[2])...)
-		i.SetPixelSize(20)
-		r.AddPrefix(&i.Widget)
+		i := &icon(what[1], strings.Fields(what[2])...).Widget
+		if l.Up > 0 && l.Down > 0 {
+			up, down := did[string(engine.Upload)], did[string(engine.Download)]
+			i = &hbox(0, &icon(up[1], up[2]).Widget, &icon(down[1], down[2]).Widget).Widget
+		}
+		i.AddCssClass("did")
+		r.AddPrefix(i)
 		r.AddSuffix(&label(at.Format("15:04"), "dim-label").Widget)
 		g.Add(&r.Widget)
 	}

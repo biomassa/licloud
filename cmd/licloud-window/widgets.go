@@ -52,11 +52,16 @@ func button(text string, fn func(), classes ...string) *gtk.Button {
 	return b
 }
 
-// colours adds the two colours the theme has no fixed class for: its accent may
-// be any colour. Both follow the light and dark styles.
-func colours() {
+// styles adds the icons of the activity list. The theme has no fixed classes for
+// their two colours: its accent may be any colour. Both colours follow the light
+// and dark styles. A pair of arrows is as wide as a single icon, so that the text
+// of all rows lines up.
+func styles() {
 	p := gtk.NewCssProvider()
-	p.LoadFromString(`.uploaded { color: oklab(from var(--accent-blue) var(--standalone-color-oklab)); }
+	p.LoadFromString(`.did { min-width: 28px; -gtk-icon-size: 20px; }
+box.did > image { -gtk-icon-size: 17px; }
+box.did > image + image { margin-left: -6px; }
+.uploaded { color: oklab(from var(--accent-blue) var(--standalone-color-oklab)); }
 .downloaded { color: oklab(from var(--accent-green) var(--standalone-color-oklab)); }`)
 	gtk.StyleContextAddProviderForDisplay(gdk.DisplayGetDefault(), p, uint32(gtk.STYLE_PROVIDER_PRIORITY_APPLICATION))
 }

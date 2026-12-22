@@ -104,7 +104,7 @@ func main() {
 }
 
 func (u *ui) build() {
-	colours()
+	styles()
 	u.win = adw.NewApplicationWindow(&u.app.Application)
 	u.win.SetTitle("licloud")
 	u.win.SetDefaultSize(720, 560)
