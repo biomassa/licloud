@@ -73,7 +73,10 @@ func run() error {
 
 	background := len(os.Args) > 1 && os.Args[1] == "--background" // from the login service
 	l, err := ipc.Listen(config.Socket())
-	if errors.Is(err, ipc.ErrRunning) && !background {
+	if errors.Is(err, ipc.ErrRunning) && background {
+		return nil // nothing to do; an error would make systemd try again and again
+	}
+	if errors.Is(err, ipc.ErrRunning) {
 		// Started again from the app menu: show the window of the running one.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
