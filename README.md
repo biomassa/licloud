@@ -3,6 +3,8 @@
 licloud syncs folders of your iCloud Drive with a Linux computer, in two directions. It runs in the
 background and shows its status in the tray.
 
+> This software was developed with the assistance of a LLM.
+
 > [!CAUTION]
 > **Make a backup before you use licloud.** It writes, renames and deletes files on your computer and
 > in your iCloud Drive. A sync tool is not a backup: it can send a deletion or damage to all your
