@@ -132,7 +132,7 @@ func TestAuthFailureStopsAtOnce(t *testing.T) {
 	}
 	w.r.authAfter = w.r.calls + 3
 	r := w.run()
-	if !errors.Is(r.Err, ErrAuth) || len(r.Done) != 2 || w.r.calls > w.r.authAfter+1 {
+	if !errors.Is(r.Err, ErrAuth) || len(r.Done) != 2 || w.r.calls != w.r.authAfter+1 {
 		t.Fatal(r.Err, len(r.Done), w.r.calls-w.r.authAfter)
 	}
 	w.r.authAfter = 1 << 60
@@ -407,7 +407,7 @@ func TestFileFolderClashIsRefused(t *testing.T) {
 func TestIgnores(t *testing.T) {
 	for k, want := range map[string]bool{
 		".DS_Store": true, "a/._b": true, "a/.x.pdf.icloud": true, ".ardia-sync-staging-1/abc": true, "x/.ardia-vault-2": true,
-		".licloud-tmp-1": true, "a/b.md": false, ".env": false, "notes.tmp": false, "icloud": false,
+		".licloud-tmp-1": true, "a/b.md": false, ".env": false, "notes.tmp": true, "a/~$doc.docx": true, "x.crdownload": true, "tmp/a.md": false, "icloud": false,
 		"h2zf/abc.nns": false,
 	} {
 		if Ignores(k) != want {

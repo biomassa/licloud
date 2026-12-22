@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/biomassa/licloud/internal/apple"
@@ -28,9 +29,11 @@ func (d *Daemon) SyncNow() {
 
 // SetPaused stops or resumes syncing. A transfer in progress is dropped; it
 // starts again on resume.
-func (d *Daemon) SetPaused(p bool) {
+func (d *Daemon) SetPaused(p bool) error {
+	var err error
 	d.update(func() {
-		d.paused = p
+		d.cfg.Paused = p // kept across restarts
+		err = d.cfg.Save(d.path)
 		if p && d.cancel != nil {
 			d.cancel()
 		}
@@ -38,6 +41,7 @@ func (d *Daemon) SetPaused(p bool) {
 	if !p {
 		d.SyncNow()
 	}
+	return err
 }
 
 // SignIn sends the password once. It is not kept. True means a code is needed.
@@ -301,6 +305,117 @@ func (d *Daemon) AnswerLarge(id, key string, sync bool) error {
 			a = engine.Allow
 		}
 		return func(e *engine.Engine) error { return e.AnswerLarge(key, a) }
+	})
+}
+
+// between runs fn in the loop, between two cycles.
+func (d *Daemon) between(ctx context.Context, fn func() error) error {
+	done := make(chan error, 1)
+	job := func() { done <- fn() }
+	d.stop()
+	select {
+	case d.jobs <- job:
+		return <-done
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// MoveFolder moves a synced folder to another place on this computer and goes
+// on syncing it there. Nothing is transferred again.
+func (d *Daemon) MoveFolder(ctx context.Context, id, to string) error {
+	if !filepath.IsAbs(to) {
+		return errors.New("choose a folder on this computer")
+	}
+	to = tidy(to)
+	return d.between(ctx, func() error { return d.move(id, to) })
+}
+
+func (d *Daemon) move(id, to string) error {
+	d.mu.Lock()
+	i := slices.IndexFunc(d.folders, func(f *folder) bool { return f.cfg.ID == id })
+	if i < 0 {
+		d.mu.Unlock()
+		return errors.New("this folder is no longer synced")
+	}
+	f := d.folders[i]
+	next := f.cfg
+	next.Local = to
+	for j, o := range d.folders {
+		if j != i && next.Overlaps(o.cfg) {
+			d.mu.Unlock()
+			return fmt.Errorf("this overlaps with %s, which already syncs with %s", o.cfg.Path, o.cfg.Local)
+		}
+	}
+	d.mu.Unlock()
+	from := f.cfg.Local
+	if from == to {
+		return nil
+	}
+	if strings.HasPrefix(to, from+"/") {
+		return errors.New("a folder cannot be moved into itself")
+	}
+	if _, err := os.Lstat(to); err == nil {
+		return fmt.Errorf("%s already exists; nothing was moved", to)
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return err
+	}
+	f.close()
+	if err := os.Rename(from, to); err != nil {
+		if errors.Is(err, syscall.EXDEV) {
+			return fmt.Errorf("%s is on another disk; move the folder there yourself, then add it again", to)
+		}
+		return err
+	}
+	var err error
+	d.update(func() {
+		cfg := d.cfg.Clone()
+		cfg.Folders[slices.IndexFunc(cfg.Folders, func(c config.Folder) bool { return c.ID == id })].Local = to
+		if err = cfg.Save(d.path); err == nil {
+			d.cfg = cfg
+			f.cfg, f.st.Folder, f.due = next, next, time.Time{}
+		}
+	})
+	if err != nil { // keep the settings true
+		os.Rename(to, from)
+	}
+	return err
+}
+
+// SetBase changes where new folders go. With move, the folders in the old base
+// move along.
+func (d *Daemon) SetBase(ctx context.Context, base string, move bool) error {
+	if !filepath.IsAbs(base) {
+		return errors.New("choose a folder on this computer")
+	}
+	base = tidy(base)
+	return d.between(ctx, func() error {
+		var err error
+		var old string
+		var inside []config.Folder
+		d.update(func() {
+			old = d.cfg.Base
+			for _, f := range d.cfg.Folders {
+				if rel, rerr := filepath.Rel(old, f.Local); rerr == nil && !strings.HasPrefix(rel, "..") {
+					inside = append(inside, f)
+				}
+			}
+			next := d.cfg.Clone()
+			next.Base = base
+			if err = next.Save(d.path); err == nil {
+				d.cfg = next
+			}
+		})
+		if err != nil || !move || old == base {
+			return err
+		}
+		var errs []error
+		for _, f := range inside {
+			rel, _ := filepath.Rel(old, f.Local)
+			errs = append(errs, d.move(f.ID, filepath.Join(base, rel)))
+		}
+		return errors.Join(errs...)
 	})
 }
 

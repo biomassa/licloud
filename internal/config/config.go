@@ -23,6 +23,8 @@ type Folder struct {
 // Config is the settings file.
 type Config struct {
 	AppleID       string   `json:"apple_id"`
+	Base          string   `json:"base"` // where new folders go
+	Paused        bool     `json:"paused"`
 	Folders       []Folder `json:"folders"`
 	CheckSeconds  int      `json:"check_seconds"`       // how often iCloud is checked
 	ArdiaSeconds  int      `json:"ardia_check_seconds"` // the Ardia folder, while Ardia runs
@@ -32,7 +34,8 @@ type Config struct {
 
 // Default returns the settings of a new install.
 func Default() Config {
-	return Config{CheckSeconds: 120, ArdiaSeconds: 30, AskDeletions: 10, AskLargeBytes: 500 << 20}
+	home, _ := os.UserHomeDir()
+	return Config{Base: filepath.Join(home, "iCloud"), CheckSeconds: 120, ArdiaSeconds: 30, AskDeletions: 10, AskLargeBytes: 500 << 20}
 }
 
 // Clone returns a copy that shares nothing.
@@ -76,6 +79,9 @@ func Load(path string) (Config, error) {
 	c.CheckSeconds = max(c.CheckSeconds, 30) // never hammer Apple
 	c.ArdiaSeconds = max(c.ArdiaSeconds, 15)
 	c.AskDeletions = max(c.AskDeletions, 1)
+	if !filepath.IsAbs(c.Base) {
+		c.Base = Default().Base
+	}
 	return c, nil
 }
 

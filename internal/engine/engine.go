@@ -375,21 +375,26 @@ func (r *run) all(ctx context.Context, actions []*Action) {
 	for range min(r.e.opt.Workers, len(actions)) {
 		wg.Go(func() {
 			for a := range queue {
-				r.one(ctx, a)
+				if !r.stopped(ctx) {
+					r.one(ctx, a)
+				}
 			}
 		})
 	}
 	for _, a := range actions {
-		r.mu.Lock()
-		stop := r.fatal != nil
-		r.mu.Unlock()
-		if stop || ctx.Err() != nil {
+		if r.stopped(ctx) {
 			break
 		}
 		queue <- a
 	}
 	close(queue)
 	wg.Wait()
+}
+
+func (r *run) stopped(ctx context.Context) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fatal != nil || ctx.Err() != nil
 }
 
 func (r *run) one(ctx context.Context, a *Action) {

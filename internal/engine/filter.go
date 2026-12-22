@@ -17,6 +17,7 @@ var ignored = []string{
 	".DS_Store", "._*", // macOS droppings
 	".*.icloud",                       // placeholders for files a Mac has not downloaded
 	".ardia-sync-*", ".ardia-vault-*", // Ardia's staging folders
+	"*.swp", "*.tmp", "*.part", "*.crdownload", "~$*", // unfinished or temporary
 }
 
 // Ignores reports whether key, or a folder above it, must not sync.

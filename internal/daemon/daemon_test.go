@@ -181,6 +181,12 @@ func TestQuestionsAndPause(t *testing.T) {
 	if s := r.d.Status(); s.Mode != Paused || count() != 30 {
 		t.Fatal(s.Mode)
 	}
+	r.stop()
+	r.boot()
+	time.Sleep(50 * time.Millisecond)
+	if s := r.d.Status(); s.Mode != Paused {
+		t.Fatal("a restart ended the pause")
+	}
 	r.d.SetPaused(false)
 	r.until("a second question", func(s Status) bool { return s.Mode == Question })
 	r.d.AnswerDeletions(id, true)
@@ -225,4 +231,36 @@ func TestExpiryAndOutage(t *testing.T) {
 func fileIs(r *rig, name, want string) bool {
 	b, _ := os.ReadFile(filepath.Join(r.dir, "iCloud/Ardia Sync", name))
 	return string(b) == want
+}
+
+func TestMovingFolders(t *testing.T) {
+	r := start(t, "")
+	signIn(t, r)
+	bg := context.Background()
+	if err := r.d.SetBase(bg, filepath.Join(r.dir, "iCloud"), false); err != nil {
+		t.Fatal(err)
+	}
+	r.f.PutFile("Documents/Work", "a", "1")
+	r.add("Documents")
+	id := r.d.Status().Folders[0].ID
+	r.until("idle", idle)
+	loads := r.f.Count("by_id")
+	os.MkdirAll(filepath.Join(r.dir, "taken"), 0o755)
+	if r.d.MoveFolder(bg, id, filepath.Join(r.dir, "taken")) == nil || r.d.MoveFolder(bg, id, filepath.Join(r.dir, "iCloud/Documents/in")) == nil {
+		t.Fatal("accepted a bad target")
+	}
+	if err := r.d.SetBase(bg, filepath.Join(r.dir, "new base"), true); err != nil {
+		t.Fatal(err)
+	}
+	at := filepath.Join(r.dir, "new base/Documents")
+	if r.d.Status().Folders[0].Local != at {
+		t.Fatal(r.d.Status().Folders[0].Local)
+	}
+	r.f.PutFile("Documents", "b", "2")
+	r.d.SyncNow()
+	r.until("synced in the new place", func(Status) bool { b, _ := os.ReadFile(filepath.Join(at, "b")); return string(b) == "2" })
+	r.until("idle", idle)
+	if n := r.f.Count("by_id") - loads; n != 1 || len(r.f.Files("Documents/Work")) != 1 {
+		t.Fatal("transferred again", n)
+	}
 }

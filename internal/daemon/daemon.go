@@ -66,6 +66,7 @@ type Status struct {
 	Paused  bool           `json:"paused"`
 	AppleID string         `json:"apple_id"`
 	Checked int64          `json:"checked"`
+	Base    string         `json:"base"`
 	Folders []FolderStatus `json:"folders"`
 }
 
@@ -93,6 +94,7 @@ type Daemon struct {
 	open func(appleID string) (*apple.Auth, error)
 	log  *log.Logger
 
+	jobs   chan func() // work that must not meet a running cycle
 	wake   chan struct{}
 	notify func(Status) // called without the lock, on every change
 
@@ -104,7 +106,6 @@ type Daemon struct {
 	drive   remoteDrive
 	signed  bool
 	checked bool // whether the saved session was tried
-	paused  bool
 	folders []*folder
 	rev     int
 	changed chan struct{}
@@ -125,7 +126,7 @@ func New(cfgPath string, db *state.DB, open func(string) (*apple.Auth, error), n
 	if err != nil {
 		return nil, fmt.Errorf("could not read %s: %w", cfgPath, err)
 	}
-	d := &Daemon{path: cfgPath, db: db, open: open, log: log.New(os.Stderr, "", 0), wake: make(chan struct{}, 1),
+	d := &Daemon{path: cfgPath, db: db, open: open, log: log.New(os.Stderr, "", 0), jobs: make(chan func()), wake: make(chan struct{}, 1),
 		notify: notify, cfg: cfg, changed: make(chan struct{})}
 	for _, f := range cfg.Folders {
 		d.folders = append(d.folders, newFolder(f))
@@ -159,7 +160,7 @@ func (d *Daemon) update(fn func()) {
 }
 
 func (d *Daemon) statusLocked() Status {
-	s := Status{Rev: d.rev, Mode: Idle, Paused: d.paused, AppleID: d.cfg.AppleID, Folders: []FolderStatus{}}
+	s := Status{Rev: d.rev, Mode: Idle, Paused: d.cfg.Paused, AppleID: d.cfg.AppleID, Base: d.cfg.Base, Folders: []FolderStatus{}}
 	order := []Mode{Idle, Problem, Offline, Syncing, Question}
 	for _, f := range d.folders {
 		s.Folders = append(s.Folders, f.st)
@@ -173,7 +174,7 @@ func (d *Daemon) statusLocked() Status {
 	switch {
 	case !d.signed && d.checked || d.cfg.AppleID == "":
 		s.Mode = SignedOut
-	case d.paused:
+	case d.cfg.Paused:
 		s.Mode = Paused
 	}
 	return s
@@ -220,12 +221,19 @@ func (d *Daemon) Run(ctx context.Context) {
 		for _, f := range dead {
 			f.close()
 		}
+		select {
+		case job := <-d.jobs:
+			job()
+		default:
+		}
 		f, full, wait := d.next(time.Now())
 		if f == nil {
 			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 			case <-d.wake:
+			case job := <-d.jobs:
+				job()
 			case <-t.C:
 			}
 			t.Stop()
@@ -240,7 +248,7 @@ func (d *Daemon) next(now time.Time) (*folder, bool, time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	wait := 24 * time.Hour
-	if d.paused || d.cfg.AppleID == "" || d.checked && !d.signed {
+	if d.cfg.Paused || d.cfg.AppleID == "" || d.checked && !d.signed {
 		return nil, false, wait
 	}
 	for _, f := range d.folders {
