@@ -1,3 +1,5 @@
+//go:build fake
+
 package apple
 
 import (
@@ -17,17 +19,17 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"filippo.io/nistec"
 )
 
-type memStore struct{ b []byte }
+// MemStore keeps a session in memory.
+type MemStore struct{ b []byte }
 
-func (m *memStore) Load() ([]byte, error) { return m.b, nil }
-func (m *memStore) Save(b []byte) error   { m.b = append([]byte{}, b...); return nil }
-func (m *memStore) Clear() error          { m.b = nil; return nil }
+func (m *MemStore) Load() ([]byte, error) { return m.b, nil }
+func (m *MemStore) Save(b []byte) error   { m.b = append([]byte{}, b...); return nil }
+func (m *MemStore) Clear() error          { m.b = nil; return nil }
 
 // verifier is Apple's side of SPAKE2.
 type verifier struct {
@@ -94,9 +96,9 @@ func (f *fakeSock) close() { f.mu.Lock(); f.closed = true; f.mu.Unlock() }
 
 const fakeSalt = "BQUFBQUFBQUFBQUFBQUFBQ=="
 
-// fakeApple scripts Apple's sign-in and Drive endpoints on a local TLS server.
-type fakeApple struct {
-	t      *testing.T
+// Fake scripts Apple's sign-in and Drive endpoints on a local TLS server.
+type Fake struct {
+	fail   func(string, ...any)
 	srv    *httptest.Server
 	mu     sync.Mutex
 	calls  []string
@@ -105,6 +107,7 @@ type fakeApple struct {
 	code, finalCode          string
 	bridge, already, wrongPW bool
 	trusted, valid, offline  bool
+	expired                  bool // Drive answers 421 until the next login
 	locked                   int
 	v                        *verifier
 	sock                     *fakeSock
@@ -117,18 +120,20 @@ type fakeApple struct {
 	seq     int
 }
 
-func newFake(t *testing.T) *fakeApple {
-	f := &fakeApple{t: t, code: "123456", finalCode: "987654", bodies: map[string]string{}, folders: map[string][]dict{rootID: {}},
+// NewFake starts a simulated Apple. It exists only in builds with the "fake"
+// tag, for tests and for trying the app without an account.
+func NewFake(fail func(string, ...any)) *Fake {
+	f := &Fake{fail: fail, code: "123456", finalCode: "987654", bodies: map[string]string{}, folders: map[string][]dict{rootID: {}},
 		content: map[string][]byte{}, bundle: map[string]bool{}, short: map[string]bool{}}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
-	t.Cleanup(f.srv.Close)
 	return f
 }
 
-func (f *fakeApple) open(store SessionStore) *Auth {
-	a, err := Open("user@example.com", store)
+// Open is apple.Open against the simulated servers.
+func (f *Fake) Open(id string, store SessionStore) (*Auth, error) {
+	a, err := Open(id, store)
 	if err != nil {
-		f.t.Fatal(err)
+		return nil, err
 	}
 	a.idmsa, a.setup = f.srv.URL, f.srv.URL+"/setup/ws/1"
 	a.auth = a.idmsa + "/appleauth/auth"
@@ -141,10 +146,10 @@ func (f *fakeApple) open(store SessionStore) *Auth {
 		f.sock.in <- pbBytes(1, append(pbBytes(1, []byte("AQID")), pbUint(2, 0)...))
 		return f.sock, nil
 	}
-	return a
+	return a, nil
 }
 
-func (f *fakeApple) count(part string) (n int) {
+func (f *Fake) count(part string) (n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, c := range f.calls {
@@ -155,16 +160,16 @@ func (f *fakeApple) count(part string) (n int) {
 	return
 }
 
-func (f *fakeApple) push(d dict) {
+func (f *Fake) push(d dict) {
 	b, _ := json.Marshal(d)
 	h := sha1.Sum([]byte("com.apple.idmsauthwidget"))
 	in := append(pbBytes(1, h[:]), pbUint(2, 7)...)
 	f.sock.in <- pbBytes(2, append(in, pbBytes(4, append([]byte{1, 2}, b...))...))
 }
 
-func (f *fakeApple) nextEtag() string { f.seq++; return fmt.Sprintf("e%d", f.seq) }
+func (f *Fake) nextEtag() string { f.seq++; return fmt.Sprintf("e%d", f.seq) }
 
-func (f *fakeApple) find(id string) (parent string, i int) {
+func (f *Fake) find(id string) (parent string, i int) {
 	for p, kids := range f.folders {
 		for i, k := range kids {
 			if k["drivewsid"] == id {
@@ -175,7 +180,7 @@ func (f *fakeApple) find(id string) (parent string, i int) {
 	return "", -1
 }
 
-func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
+func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)
@@ -197,6 +202,10 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 	account := func() dict {
 		return dict{"dsInfo": dict{"dsid": "12345", "hsaVersion": 2}, "hsaTrustedBrowser": f.trusted,
 			"webservices": dict{"drivews": dict{"url": f.srv.URL + "/drive"}, "docws": dict{"url": f.srv.URL + "/docs"}}}
+	}
+	if f.expired && (strings.HasPrefix(p, "/drive") || strings.HasPrefix(p, "/docs")) {
+		reply(421, dict{"reason": "Invalid global session"})
+		return
 	}
 	switch {
 	case ends("/authorize/signin"):
@@ -249,7 +258,7 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 	case ends("/bridge/step/4"):
 		m, _ := base64.StdEncoding.DecodeString(str(body, "data"))
 		if hex.EncodeToString(m) != hex.EncodeToString(hmac256(f.v.secret.confirmClient, f.v.msg.Bytes())) {
-			f.t.Error("client confirmation is wrong")
+			f.fail("client confirmation is wrong")
 		}
 		f.push(dict{"sessionUUID": f.uuid, "nextStep": 6, "encryptedCode": sealCode(verifierKey(f.v.secret.sharedKey), f.finalCode)})
 		w.WriteHeader(200)
@@ -265,7 +274,7 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Apple-Session-Token", "session-2")
 		w.WriteHeader(204)
 	case ends("/accountLogin"):
-		f.valid = true
+		f.valid, f.expired = true, false
 		w.Header().Add("Set-Cookie", `X-APPLE-WEBAUTH-TOKEN="v=2:t=abc"; Path=/; Secure`)
 		w.Header().Add("Set-Cookie", `X-APPLE-WEBAUTH-VALIDATE="v=1:t=UPLOADTOKEN"; Path=/; Secure`)
 		reply(200, account())
@@ -306,7 +315,7 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 		reply(200, dict{"folders": []any{n}})
 	case ends("/upload/web"):
 		if r.URL.Query().Get("token") != "UPLOADTOKEN" {
-			f.t.Error("missing upload token")
+			f.fail("missing upload token")
 		}
 		f.seq++
 		reply(200, []any{dict{"url": fmt.Sprintf("%s/slot/%d", f.srv.URL, f.seq), "document_id": fmt.Sprintf("doc%d", f.seq)}})
@@ -314,7 +323,7 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 		_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		part, err := multipart.NewReader(strings.NewReader(string(raw)), params["boundary"]).NextPart()
 		if err != nil {
-			f.t.Error(err)
+			f.fail("%v", err)
 			return
 		}
 		data, _ := io.ReadAll(part)
@@ -388,3 +397,98 @@ func (f *fakeApple) serve(w http.ResponseWriter, r *http.Request) {
 		reply(404, dict{"error": "no route " + p})
 	}
 }
+
+// Seed prepares an account that needs no code, with these top-level folders.
+func (f *Fake) Seed(code string, names ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if code == "" {
+		f.already = true
+	} else {
+		f.code = code
+	}
+	for _, n := range names {
+		f.mkdir(rootID, n)
+	}
+}
+
+func (f *Fake) mkdir(parent, name string) string {
+	f.seq++
+	id := fmt.Sprintf("FOLDER::%s::d%d", docsZone, f.seq)
+	f.folders[parent] = append(f.folders[parent], dict{"drivewsid": id, "docwsid": fmt.Sprintf("d%d", f.seq), "zone": docsZone, "etag": f.nextEtag(), "name": name, "type": "FOLDER"})
+	f.folders[id] = []dict{}
+	return id
+}
+
+func (f *Fake) dir(path string) string {
+	at := rootID
+	for _, n := range strings.Split(path, "/") {
+		next := ""
+		for _, k := range f.folders[at] {
+			if k["name"] == n && k["type"] == "FOLDER" {
+				next = k["drivewsid"].(string)
+			}
+		}
+		if next == "" {
+			next = f.mkdir(at, n)
+		}
+		at = next
+	}
+	return at
+}
+
+// PutFile is another device writing dir/name.
+func (f *Fake) PutFile(dir, name, data string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at := f.dir(dir)
+	f.seq++
+	doc := fmt.Sprintf("doc%d", f.seq)
+	f.content[doc] = []byte(data)
+	f.folders[at] = append(f.folders[at], dict{"drivewsid": "FILE::" + docsZone + "::" + doc, "docwsid": doc, "zone": docsZone, "etag": f.nextEtag(),
+		"name": name, "type": "FILE", "size": len(data), "dateModified": time.Now().UTC().Format(time.RFC3339)})
+}
+
+// DeleteFiles is another device deleting every file in dir whose name starts
+// with prefix.
+func (f *Fake) DeleteFiles(dir, prefix string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at := f.dir(dir)
+	var keep []dict
+	for _, k := range f.folders[at] {
+		if !strings.HasPrefix(k["name"].(string), prefix) {
+			keep = append(keep, k)
+		}
+	}
+	f.folders[at] = keep
+}
+
+// Files returns the content of every file in dir.
+func (f *Fake) Files(dir string) map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]string{}
+	for _, k := range f.folders[f.dir(dir)] {
+		if k["type"] == "FILE" {
+			out[k["name"].(string)] = string(f.content[k["docwsid"].(string)])
+		}
+	}
+	return out
+}
+
+// SetOffline makes every request fail with a server fault.
+func (f *Fake) SetOffline(v bool) { f.mu.Lock(); f.offline = v; f.mu.Unlock() }
+
+// Expire ends the session. With trust false the trust token is void too.
+func (f *Fake) Expire(trust bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.valid, f.expired, f.trusted = false, true, trust
+}
+
+// Count returns how many requests had part in their path.
+func (f *Fake) Count(part string) int { return f.count(part) }
+
+// B returns the stored session.
+func (m *MemStore) B() []byte { return m.b }

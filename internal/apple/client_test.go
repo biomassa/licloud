@@ -1,3 +1,5 @@
+//go:build fake
+
 package apple
 
 import (
@@ -11,10 +13,24 @@ import (
 
 var bg = context.Background()
 
-func signedIn(t *testing.T) (*fakeApple, *Drive) {
+func newFake(t *testing.T) *Fake {
+	f := NewFake(t.Errorf)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *Fake) open(s SessionStore) *Auth {
+	a, err := f.Open("user@example.com", s)
+	if err != nil {
+		panic(err)
+	}
+	return a
+}
+
+func signedIn(t *testing.T) (*Fake, *Drive) {
 	f := newFake(t)
 	f.already = true
-	a := f.open(&memStore{})
+	a := f.open(&MemStore{})
 	if err := a.SignIn(bg, "pw"); err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +42,7 @@ func signedIn(t *testing.T) (*fakeApple, *Drive) {
 }
 
 func TestSMSSignInAndResume(t *testing.T) {
-	f, st := newFake(t), &memStore{}
+	f, st := newFake(t), &MemStore{}
 	a := f.open(st)
 	if err := a.SignIn(bg, "pw"); !errors.Is(err, ErrTwoFactor) {
 		t.Fatal(err)
@@ -72,7 +88,7 @@ func TestSMSSignInAndResume(t *testing.T) {
 func TestTrustedDeviceSignIn(t *testing.T) {
 	f := newFake(t)
 	f.bridge = true
-	a := f.open(&memStore{})
+	a := f.open(&MemStore{})
 	if err := a.SignIn(bg, "pw"); !errors.Is(err, ErrTwoFactor) {
 		t.Fatal(err)
 	}
@@ -101,7 +117,7 @@ func TestTrustedDeviceSignIn(t *testing.T) {
 func TestWrongPasswordIsNotRetried(t *testing.T) {
 	f := newFake(t)
 	f.wrongPW = true
-	if err := f.open(&memStore{}).SignIn(bg, "pw"); !errors.Is(err, ErrLogin) {
+	if err := f.open(&MemStore{}).SignIn(bg, "pw"); !errors.Is(err, ErrLogin) {
 		t.Fatal(err)
 	}
 	if n := f.count("/signin/complete"); n != 1 {
