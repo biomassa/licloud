@@ -17,7 +17,7 @@ import (
 type watcher struct {
 	root   string
 	w      *fsnotify.Watcher
-	change func()
+	change func(after time.Duration)
 
 	mu   sync.Mutex
 	ours map[string]time.Time // paths the engine is writing
@@ -25,7 +25,7 @@ type watcher struct {
 
 const echo = 5 * time.Second
 
-func watch(root string, change func()) (*watcher, error) {
+func watch(root string, change func(after time.Duration)) (*watcher, error) {
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
@@ -98,14 +98,18 @@ func (w *watcher) loop() {
 			if e.Has(fsnotify.Create) {
 				w.add(e.Name)
 			}
-			if !w.mine(k) {
-				w.change()
+			if w.mine(k) {
+				// Most likely our own write. Look once it can no longer be, in
+				// case the user changed the same file right after it.
+				w.change(echo)
+			} else {
+				w.change(quiet)
 			}
 		case _, ok := <-w.w.Errors:
 			if !ok {
 				return
 			}
-			w.change() // events were lost: look at everything
+			w.change(quiet) // events were lost: look at everything
 		}
 	}
 }

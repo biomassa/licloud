@@ -59,14 +59,24 @@ type Failure struct {
 	Error string `json:"error"`
 }
 
+// Limits are the numbers the user can change.
+type Limits struct {
+	CheckSeconds  int   `json:"check_seconds"`
+	ArdiaSeconds  int   `json:"ardia_check_seconds"`
+	AskDeletions  int   `json:"ask_above_deletions"`
+	AskLargeBytes int64 `json:"ask_above_bytes"`
+}
+
 // Status is everything the window and the tray show.
 type Status struct {
 	Rev     int            `json:"rev"`
 	Mode    Mode           `json:"mode"`
 	Paused  bool           `json:"paused"`
+	Ended   bool           `json:"ended"` // Apple ended the session, not the user
 	AppleID string         `json:"apple_id"`
 	Checked int64          `json:"checked"`
 	Base    string         `json:"base"`
+	Limits  Limits         `json:"limits"`
 	Folders []FolderStatus `json:"folders"`
 }
 
@@ -105,6 +115,7 @@ type Daemon struct {
 	auth    *apple.Auth
 	drive   remoteDrive
 	signed  bool
+	ended   bool
 	checked bool // whether the saved session was tried
 	folders []*folder
 	rev     int
@@ -160,7 +171,8 @@ func (d *Daemon) update(fn func()) {
 }
 
 func (d *Daemon) statusLocked() Status {
-	s := Status{Rev: d.rev, Mode: Idle, Paused: d.cfg.Paused, AppleID: d.cfg.AppleID, Base: d.cfg.Base, Folders: []FolderStatus{}}
+	s := Status{Rev: d.rev, Mode: Idle, Paused: d.cfg.Paused, Ended: d.ended, AppleID: d.cfg.AppleID, Base: d.cfg.Base,
+		Limits: Limits{d.cfg.CheckSeconds, d.cfg.ArdiaSeconds, d.cfg.AskDeletions, d.cfg.AskLargeBytes}, Folders: []FolderStatus{}}
 	order := []Mode{Idle, Problem, Offline, Syncing, Question}
 	for _, f := range d.folders {
 		s.Folders = append(s.Folders, f.st)
@@ -317,7 +329,7 @@ func (d *Daemon) connect(ctx context.Context) (remoteDrive, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.update(func() { d.auth, d.drive, d.signed, d.checked = auth, drive, ok, true })
+	d.update(func() { d.auth, d.drive, d.signed, d.checked, d.ended = auth, drive, ok, true, !ok })
 	if !ok {
 		return nil, engine.ErrAuth
 	}
@@ -344,9 +356,11 @@ func (d *Daemon) prepare(f *folder, drive remoteDrive) error {
 		return fmt.Errorf("the folder %s is not available: %w", f.cfg.Local, err)
 	}
 	l.CleanUp()
-	w, err := watch(f.cfg.Local, func() {
+	w, err := watch(f.cfg.Local, func(after time.Duration) {
 		d.mu.Lock()
-		f.dirty = time.Now().Add(quiet)
+		if at := time.Now().Add(after); after == quiet || f.dirty.IsZero() {
+			f.dirty = at // a user's change restarts the wait, an echo does not
+		}
 		d.mu.Unlock()
 		d.poke()
 	})
@@ -489,7 +503,7 @@ func (d *Daemon) finish(ctx context.Context, f *folder, full bool, res *engine.R
 			return
 		case errors.Is(err, engine.ErrAuth):
 			st.Mode = Idle
-			d.signed, d.checked, d.drive = false, true, nil
+			d.signed, d.checked, d.ended, d.drive = false, true, true, nil
 			f.due = now
 			return
 		case err != nil && transient(err):

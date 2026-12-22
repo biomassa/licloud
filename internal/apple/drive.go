@@ -31,6 +31,7 @@ type Item struct {
 	Size     int64
 	Modified int64 // unix ms, 0 when unknown
 	Created  int64
+	Total    int64 // for a folder: the size of everything in it, 0 when unknown
 	share    any
 }
 
@@ -56,6 +57,7 @@ func toItem(d dict) Item {
 		it.Name += "." + ext
 	}
 	it.Size, _ = num(d, "size")
+	it.Total, _ = num(d, "assetQuota")
 	return it
 }
 

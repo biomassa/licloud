@@ -217,7 +217,9 @@ func TestExpiryAndOutage(t *testing.T) {
 	passwords := r.f.Count("signin/complete")
 	r.f.Expire(false)
 	r.d.SyncNow()
-	r.until("signed out", func(s Status) bool { return s.Mode == SignedOut })
+	if s := r.until("signed out", func(s Status) bool { return s.Mode == SignedOut }); !s.Ended {
+		t.Fatal("not marked as ended by Apple")
+	}
 	n := r.f.Count("")
 	time.Sleep(200 * time.Millisecond)
 	if r.f.Count("") != n || r.f.Count("signin/complete") != passwords {
@@ -249,6 +251,13 @@ func TestMovingFolders(t *testing.T) {
 	if r.d.MoveFolder(bg, id, filepath.Join(r.dir, "taken")) == nil || r.d.MoveFolder(bg, id, filepath.Join(r.dir, "iCloud/Documents/in")) == nil {
 		t.Fatal("accepted a bad target")
 	}
+	was := r.d.Status().Base
+	os.MkdirAll(filepath.Join(r.dir, "busy/Documents"), 0o755)
+	for _, bad := range []string{"iCloud/Documents", "iCloud/Documents/Work", "busy"} {
+		if r.d.SetBase(bg, filepath.Join(r.dir, bad), true) == nil || r.d.Status().Base != was {
+			t.Fatal("accepted a base that cannot work", bad)
+		}
+	}
 	if err := r.d.SetBase(bg, filepath.Join(r.dir, "new base"), true); err != nil {
 		t.Fatal(err)
 	}
@@ -263,4 +272,22 @@ func TestMovingFolders(t *testing.T) {
 	if n := r.f.Count("by_id") - loads; n != 1 || len(r.f.Files("Documents/Work")) != 1 {
 		t.Fatal("transferred again", n)
 	}
+	r.d.SignOut()
+	if s := r.d.Status(); s.Mode != SignedOut || s.Ended {
+		t.Fatal("signing out on purpose looks like Apple did it")
+	}
+}
+
+func TestDeletionRightAfterDownloadIsNoticed(t *testing.T) {
+	r := start(t, "")
+	signIn(t, r)
+	for i := range 12 {
+		r.f.PutFile("Documents", fmt.Sprintf("a%d", i), "x")
+	}
+	r.f.PutFile("Documents", "keep", "x")
+	local := r.add("Documents")
+	for i := range 12 {
+		os.Remove(filepath.Join(local, fmt.Sprintf("a%d", i)))
+	}
+	r.until("the question, long before the next regular check", func(s Status) bool { return s.Mode == Question })
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/biomassa/licloud/internal/apple"
 	"github.com/biomassa/licloud/internal/config"
@@ -35,19 +37,29 @@ func main() {
 // window starts the settings window, a separate program so that its memory is
 // only used while it is open.
 type window struct {
-	mu  sync.Mutex
-	cmd *exec.Cmd
+	mu   sync.Mutex
+	page string // asked for, not yet shown
+}
+
+// take returns the page the window should show, once.
+func (w *window) take() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p := w.page
+	w.page = ""
+	return p
 }
 
 func (w *window) open(page string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.page = page
 	self, err := os.Executable()
 	if err != nil {
 		return
 	}
 	// A second start hands over to the window that is already open.
-	c := exec.Command(filepath.Join(filepath.Dir(self), "licloud-window"), page)
+	c := exec.Command(filepath.Join(filepath.Dir(self), "licloud-window"))
 	c.Stderr = os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, "licloud: could not open the window:", err)
@@ -59,7 +71,14 @@ func (w *window) open(page string) {
 func run() error {
 	debug.SetGCPercent(50) // a little more CPU during a sync for a smaller heap
 
+	background := len(os.Args) > 1 && os.Args[1] == "--background" // from the login service
 	l, err := ipc.Listen(config.Socket())
+	if errors.Is(err, ipc.ErrRunning) && !background {
+		// Started again from the app menu: show the window of the running one.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return ipc.Dial(config.Socket()).Call(ctx, "window", ipc.Args{}, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -83,12 +102,12 @@ func run() error {
 	if d, err = daemon.New(config.Path(), db, openAuth, t.Update); err != nil {
 		return err
 	}
-	go ipc.Serve(l, d, w.open)
+	go ipc.Serve(l, d, w.open, w.take)
 	done := make(chan struct{})
 	go func() {
 		t.Update(d.Status())
-		if d.Status().AppleID == "" {
-			w.open("") // first start: the guided steps
+		if !background || d.Status().AppleID == "" {
+			w.open("")
 		}
 		d.Run(ctx)
 		close(done)

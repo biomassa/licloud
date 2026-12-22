@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/biomassa/licloud/internal/apple"
 	"github.com/biomassa/licloud/internal/config"
 	"github.com/biomassa/licloud/internal/daemon"
 )
@@ -26,7 +27,7 @@ func Listen(path string) (net.Listener, error) {
 	}
 	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
 		c.Close()
-		return nil, errors.New("licloud is already running")
+		return nil, ErrRunning
 	}
 	os.Remove(path)
 	l, err := net.Listen("unix", path)
@@ -52,6 +53,7 @@ type Args struct {
 	Yes      bool          `json:"yes,omitempty"`
 	Path     string        `json:"path,omitempty"`
 	Folder   config.Folder `json:"folder"`
+	Limits   daemon.Limits `json:"limits"`
 }
 
 // Code is the answer to a request for a verification code.
@@ -63,7 +65,7 @@ type Code struct {
 }
 
 // Serve answers calls until the listener closes.
-func Serve(l net.Listener, d *daemon.Daemon, window func(page string)) error {
+func Serve(l net.Listener, d *daemon.Daemon, window func(page string), page func() string) error {
 	mux := http.NewServeMux()
 	on := func(name string, fn func(ctx context.Context, a Args) (any, error)) {
 		mux.HandleFunc("POST /"+name, func(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +87,10 @@ func Serve(l net.Listener, d *daemon.Daemon, window func(page string)) error {
 	on("pause", func(_ context.Context, a Args) (any, error) { return nil, d.SetPaused(a.Yes) })
 	on("signin", func(ctx context.Context, a Args) (any, error) {
 		need, err := d.SignIn(ctx, a.AppleID, a.Password)
+		if errors.Is(err, apple.ErrLogin) {
+			fmt.Fprintln(os.Stderr, "licloud:", err)
+			err = errors.New("Apple rejected the Apple ID or password. Check them at icloud.com first: several wrong attempts lock the account.")
+		}
 		return Code{Needed: need, OK: !need}, err
 	})
 	on("code", func(ctx context.Context, a Args) (any, error) {
@@ -104,6 +110,10 @@ func Serve(l net.Listener, d *daemon.Daemon, window func(page string)) error {
 	on("deletions", func(_ context.Context, a Args) (any, error) { return nil, d.AnswerDeletions(a.ID, a.Yes) })
 	on("large", func(_ context.Context, a Args) (any, error) { return nil, d.AnswerLarge(a.ID, a.Key, a.Yes) })
 	on("recent", func(context.Context, Args) (any, error) { return d.Recent(200) })
+	on("limits", func(_ context.Context, a Args) (any, error) { return nil, d.SetLimits(a.Limits) })
+	on("autostart", func(_ context.Context, a Args) (any, error) { return daemon.Autostart(), nil })
+	on("set-autostart", func(_ context.Context, a Args) (any, error) { return nil, daemon.SetAutostart(a.Yes) })
+	on("page", func(context.Context, Args) (any, error) { return page(), nil })
 	on("window", func(_ context.Context, a Args) (any, error) { window(a.Path); return nil, nil })
 	err := (&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}).Serve(l)
 	if errors.Is(err, net.ErrClosed) {
@@ -121,6 +131,9 @@ func Dial(path string) *Client {
 		return new(net.Dialer).DialContext(ctx, "unix", path)
 	}}}}
 }
+
+// ErrRunning: another licloud holds the socket.
+var ErrRunning = errors.New("licloud is already running")
 
 // ErrNotRunning: nothing answers on the socket.
 var ErrNotRunning = errors.New("licloud is not running")

@@ -76,13 +76,19 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Default(), err
 	}
-	c.CheckSeconds = max(c.CheckSeconds, 30) // never hammer Apple
-	c.ArdiaSeconds = max(c.ArdiaSeconds, 15)
+	c.Clamp()
+	return c, nil
+}
+
+// Clamp puts every value in its safe range.
+func (c *Config) Clamp() {
+	c.CheckSeconds = min(max(c.CheckSeconds, 30), 3600) // never hammer Apple
+	c.ArdiaSeconds = min(max(c.ArdiaSeconds, 15), 3600)
 	c.AskDeletions = max(c.AskDeletions, 1)
+	c.AskLargeBytes = max(c.AskLargeBytes, 0)
 	if !filepath.IsAbs(c.Base) {
 		c.Base = Default().Base
 	}
-	return c, nil
 }
 
 // Save replaces the settings file atomically.

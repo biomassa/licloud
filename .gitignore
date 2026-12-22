@@ -4,3 +4,6 @@ CLAUDE.md
 CLAUDE.local.md
 .claude/
 .mcp.json
+/packaging/pkg/
+/packaging/src/
+*.pkg.tar.*

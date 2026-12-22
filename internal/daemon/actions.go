@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -127,7 +128,7 @@ func (d *Daemon) signedIn(ctx context.Context, a *apple.Auth) error {
 		return err
 	}
 	d.update(func() {
-		d.auth, d.drive, d.signed, d.checked = a, drive, true, true
+		d.auth, d.drive, d.signed, d.checked, d.ended = a, drive, true, true, false
 		for _, f := range d.folders { // engines hold the previous session
 			f.due, f.faults, f.stale = time.Time{}, 0, true
 		}
@@ -149,7 +150,7 @@ func (d *Daemon) SignOut() error {
 		err = a.SignOut()
 	}
 	d.update(func() {
-		d.auth, d.drive, d.signed, d.checked = nil, nil, false, true
+		d.auth, d.drive, d.signed, d.checked, d.ended = nil, nil, false, true, false
 		for _, f := range d.folders {
 			f.st.Mode, f.st.Error, f.stale = Idle, "", true
 		}
@@ -170,6 +171,7 @@ type Entry struct {
 	ID     string `json:"id"`
 	Parent string `json:"parent"`
 	Name   string `json:"name"`
+	Size   int64  `json:"size"`
 	App    bool   `json:"app"` // an app's own folder; not offered in this version
 }
 
@@ -192,7 +194,7 @@ func (d *Daemon) Browse(ctx context.Context, id string) ([]Entry, error) {
 	out := []Entry{}
 	for _, k := range kids[0] {
 		if k.IsFolder() && !engine.Ignores(k.Name) {
-			out = append(out, Entry{k.ID, at.ID, k.Name, k.Type == "app_library"})
+			out = append(out, Entry{k.ID, at.ID, k.Name, k.Total, k.Type == "app_library"})
 		}
 	}
 	slices.SortFunc(out, func(a, b Entry) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
@@ -355,7 +357,7 @@ func (d *Daemon) move(id, to string) error {
 	if strings.HasPrefix(to, from+"/") {
 		return errors.New("a folder cannot be moved into itself")
 	}
-	if _, err := os.Lstat(to); err == nil {
+	if exists(to) {
 		return fmt.Errorf("%s already exists; nothing was moved", to)
 	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
@@ -383,6 +385,29 @@ func (d *Daemon) move(id, to string) error {
 	return err
 }
 
+// checkBase refuses a base that cannot work before anything is changed.
+func (d *Daemon) checkBase(base string, move bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, f := range d.cfg.Folders {
+		if base == f.Local || strings.HasPrefix(base, f.Local+"/") {
+			return fmt.Errorf("%s is inside a synced folder; choose another place", base)
+		}
+		rel, err := filepath.Rel(d.cfg.Base, f.Local)
+		if move && base != d.cfg.Base && err == nil && !strings.HasPrefix(rel, "..") {
+			if to := filepath.Join(base, rel); exists(to) {
+				return fmt.Errorf("%s already exists; nothing was moved", to)
+			}
+		}
+	}
+	return nil
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
 // SetBase changes where new folders go. With move, the folders in the old base
 // move along.
 func (d *Daemon) SetBase(ctx context.Context, base string, move bool) error {
@@ -391,6 +416,9 @@ func (d *Daemon) SetBase(ctx context.Context, base string, move bool) error {
 	}
 	base = tidy(base)
 	return d.between(ctx, func() error {
+		if err := d.checkBase(base, move); err != nil {
+			return err
+		}
 		var err error
 		var old string
 		var inside []config.Folder
@@ -421,3 +449,46 @@ func (d *Daemon) SetBase(ctx context.Context, base string, move bool) error {
 
 // Recent returns the latest activity.
 func (d *Daemon) Recent(n int) ([]state.Event, error) { return d.db.Recent(n) }
+
+// SetLimits changes the check intervals and the limits above which licloud asks.
+func (d *Daemon) SetLimits(l Limits) error {
+	var err error
+	d.update(func() {
+		next := d.cfg.Clone()
+		next.CheckSeconds, next.ArdiaSeconds, next.AskDeletions, next.AskLargeBytes = l.CheckSeconds, l.ArdiaSeconds, l.AskDeletions, l.AskLargeBytes
+		next.Clamp()
+		if err = next.Save(d.path); err != nil {
+			return
+		}
+		d.cfg = next
+		now := time.Now()
+		for _, f := range d.folders {
+			f.stale = true // engines are built with the limits
+			if at := now.Add(d.interval(f)); f.faults == 0 && f.due.After(at) {
+				f.due = at
+			}
+		}
+	})
+	d.poke()
+	return err
+}
+
+const unit = "licloud.service"
+
+// Autostart reports whether licloud starts at login.
+func Autostart() bool {
+	return exec.Command("systemctl", "--user", "--quiet", "is-enabled", unit).Run() == nil
+}
+
+// SetAutostart turns starting at login on or off, through a systemd user
+// service. It does not start or stop anything now.
+func SetAutostart(on bool) error {
+	verb := "disable"
+	if on {
+		verb = "enable"
+	}
+	if out, err := exec.Command("systemctl", "--user", "--quiet", verb, unit).CombinedOutput(); err != nil {
+		return fmt.Errorf("could not change the start at login: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}

@@ -3,6 +3,7 @@ module github.com/biomassa/licloud
 go 1.27.5
 
 require (
+	codeberg.org/puregotk/puregotk v0.0.0-20261003054014-d92056b0aa41
 	filippo.io/nistec v0.0.4
 	fyne.io/systray v1.12.2
 	github.com/fsnotify/fsnotify v1.10.1
@@ -15,6 +16,7 @@ require (
 )
 
 require (
+	codeberg.org/puregotk/purego v0.0.0-20260224095105-2513c838cb80 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

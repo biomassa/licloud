@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=licloud
+Comment=Sync iCloud Drive folders
+Exec=licloud
+Icon=io.github.biomassa.licloud
+Categories=Network;FileTransfer;
+Keywords=iCloud;sync;Apple;
+StartupNotify=true

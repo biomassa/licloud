@@ -198,7 +198,7 @@ func (t *Tray) watchTheme() {
 
 // announce sends one notification for each thing that needs the user.
 func (t *Tray) announce(s daemon.Status) {
-	if s.Mode == daemon.SignedOut && s.AppleID != "" {
+	if s.Mode == daemon.SignedOut && s.Ended {
 		if !t.out {
 			t.out = true
 			t.send("Sign in to iCloud again", "Apple ended the session. Syncing waits until you sign in.")

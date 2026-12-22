@@ -1,0 +1,27 @@
+# Builds from the working tree: run makepkg in this folder.
+pkgname=licloud
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Tray client that syncs chosen iCloud Drive folders"
+arch=(x86_64 aarch64)
+url="https://github.com/biomassa/licloud"
+license=(custom)
+depends=(glibc gtk4 libadwaita dbus org.freedesktop.secrets xdg-utils)
+makedepends=(go)
+options=(!debug)
+
+build() {
+	cd "$startdir/.."
+	export CGO_ENABLED=0
+	go build -trimpath -ldflags='-s -w' -o "$srcdir/licloud" ./cmd/licloud
+	go build -trimpath -ldflags='-s -w' -o "$srcdir/licloud-window" ./cmd/licloud-window
+}
+
+package() {
+	install -Dm755 -t "$pkgdir/usr/bin" "$srcdir/licloud" "$srcdir/licloud-window"
+	cd "$startdir"
+	install -Dm644 -t "$pkgdir/usr/lib/systemd/user" licloud.service
+	install -Dm644 -t "$pkgdir/usr/share/applications" io.github.biomassa.licloud.desktop
+	install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" io.github.biomassa.licloud.svg
+	install -Dm644 ../LICENSE.pyicloud "$pkgdir/usr/share/licenses/licloud/LICENSE.pyicloud"
+}

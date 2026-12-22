@@ -1,0 +1,15 @@
+[Unit]
+Description=licloud: iCloud Drive sync
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/licloud --background
+Restart=on-failure
+RestartSec=10
+# Programs opened from the tray, such as the file manager, must outlive licloud.
+# For the same reason there is no sandboxing here: they would inherit it.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target
