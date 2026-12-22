@@ -87,7 +87,8 @@ type Result struct {
 	Refused     []Skipped // names that cannot sync
 	Parked      []Deletion
 	Large       []LargeFile
-	Cached      bool // planned against the previous iCloud scan
+	Cached      bool          // planned against the previous iCloud scan
+	Listed      time.Duration // how long a new iCloud scan took
 }
 
 // Cycle options.
@@ -240,6 +241,7 @@ func (e *Engine) scanRemote(ctx context.Context, c Cycle, res *Result) (*RemoteS
 		if err != nil {
 			return nil, err
 		}
+		res.Listed = e.opt.Now().Sub(at)
 		e.cache, e.cacheAt = s, at
 	} else {
 		res.Cached = true

@@ -96,6 +96,9 @@ type folder struct {
 	shaky  int                          // cycles in a row with passing server errors on single files
 	todo   []func(*engine.Engine) error // answers, applied between cycles
 	stale  bool                         // reopen before the next cycle
+	busy   bool                         // a cycle is running; only it may touch fs, eng and watch
+	cancel context.CancelFunc           // stops that cycle
+	scan   time.Duration                // how long the last listing of iCloud took
 }
 
 // Daemon owns the session, the folders and the loop.
@@ -105,7 +108,6 @@ type Daemon struct {
 	open func(appleID string) (*apple.Auth, error)
 	log  *log.Logger
 
-	jobs   chan func() // work that must not meet a running cycle
 	wake   chan struct{}
 	notify func(Status) // called without the lock, on every change
 
@@ -121,8 +123,14 @@ type Daemon struct {
 	folders []*folder
 	rev     int
 	changed chan struct{}
-	removed []*folder          // to be closed by the loop
-	cancel  context.CancelFunc // the running cycle
+	removed []*folder // to be closed by the loop
+	jobs    []*job    // while there are any, no cycle starts
+}
+
+// job is work that must not meet a running cycle.
+type job struct {
+	fn   func() error
+	done chan error
 }
 
 // Settings of the loop.
@@ -132,7 +140,13 @@ const (
 	shakyMax  = 3
 	shakyWait = 10 * time.Second // times the number of tries
 	maxWait   = 30 * time.Minute // longest pause after repeated server faults
+	atOnce    = 2                // folders synced at the same time
+	restTimes = 10               // a slow folder rests this many times as long as its listing took
 )
+
+// slowScan makes a folder a slow one. Only one slow folder runs at a time, so
+// that the others go on syncing meanwhile.
+var slowScan = 10 * time.Second
 
 // New prepares a daemon. notify is called whenever the status changes.
 func New(cfgPath string, db *state.DB, open func(string) (*apple.Auth, error), notify func(Status)) (*Daemon, error) {
@@ -140,7 +154,7 @@ func New(cfgPath string, db *state.DB, open func(string) (*apple.Auth, error), n
 	if err != nil {
 		return nil, fmt.Errorf("could not read %s: %w", cfgPath, err)
 	}
-	d := &Daemon{path: cfgPath, db: db, open: open, log: log.New(os.Stderr, "", 0), jobs: make(chan func()), wake: make(chan struct{}, 1),
+	d := &Daemon{path: cfgPath, db: db, open: open, log: log.New(os.Stderr, "", 0), wake: make(chan struct{}, 1),
 		notify: notify, cfg: cfg, changed: make(chan struct{})}
 	for _, f := range cfg.Folders {
 		d.folders = append(d.folders, newFolder(f))
@@ -221,55 +235,102 @@ func (d *Daemon) Wait(ctx context.Context, rev int) Status {
 
 // Run is the loop. It does nothing at all between two events.
 func (d *Daemon) Run(ctx context.Context) {
+	var cycles sync.WaitGroup
 	defer func() {
+		cycles.Wait()
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		for _, f := range d.folders {
+		for _, f := range append(slices.Clone(d.folders), d.removed...) {
 			f.close()
 		}
+		for _, j := range d.jobs {
+			j.done <- context.Canceled
+		}
+		d.jobs = nil
 	}()
 	for ctx.Err() == nil {
-		d.mu.Lock()
-		dead := d.removed
-		d.removed = nil
-		d.mu.Unlock()
-		for _, f := range dead {
-			f.close()
-		}
-		select {
-		case job := <-d.jobs:
-			job()
-		default:
-		}
+		d.between()
 		f, full, wait := d.next(time.Now())
-		if f == nil {
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-			case <-d.wake:
-			case job := <-d.jobs:
-				job()
-			case <-t.C:
+		if f != nil {
+			c, cancel := context.WithCancel(ctx)
+			d.mu.Lock()
+			f.busy, f.cancel, f.dirty = true, cancel, time.Time{}
+			if !full {
+				f.last = time.Now()
 			}
-			t.Stop()
+			d.mu.Unlock()
+			cycles.Go(func() {
+				defer cancel()
+				d.cycle(c, f, full)
+				d.poke()
+			})
 			continue
 		}
-		d.cycle(ctx, f, full)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-d.wake:
+		case <-t.C:
+		}
+		t.Stop()
 	}
 }
 
-// next picks the folder to sync now, or how long to sleep. The folder that has
+// between closes removed folders, and runs the waiting jobs once no cycle runs.
+func (d *Daemon) between() {
+	d.mu.Lock()
+	var dead []*folder
+	d.removed = slices.DeleteFunc(d.removed, func(f *folder) bool {
+		if !f.busy {
+			dead = append(dead, f)
+		}
+		return !f.busy
+	})
+	var jobs []*job
+	if !slices.ContainsFunc(append(slices.Clone(d.folders), d.removed...), func(f *folder) bool { return f.busy }) {
+		jobs, d.jobs = d.jobs, nil
+	}
+	d.mu.Unlock()
+	for _, f := range dead {
+		f.close()
+		if err := d.db.Drop(f.cfg.ID); err != nil { // again: its last cycle may have written more
+			d.log.Printf("%s: %v", f.cfg.Path, err)
+		}
+	}
+	for _, j := range jobs {
+		j.done <- j.fn()
+	}
+}
+
+// next picks a folder to sync now, or how long to sleep. The folder that has
 // waited longest goes first: in a fixed order, a slow folder and the ones before
 // it could keep the last one waiting forever.
 func (d *Daemon) next(now time.Time) (*folder, bool, time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.cfg.Paused || d.cfg.AppleID == "" || d.checked && !d.signed {
-		return nil, false, 24 * time.Hour
+	const long = 24 * time.Hour
+	if d.cfg.Paused || d.cfg.AppleID == "" || d.checked && !d.signed || len(d.jobs) > 0 {
+		return nil, false, long
+	}
+	running, slow := 0, false
+	for _, f := range append(slices.Clone(d.folders), d.removed...) {
+		if f.busy {
+			running++
+			slow = slow || f.scan > slowScan
+		}
+	}
+	if running >= atOnce {
+		return nil, false, long // the end of a cycle wakes the loop
 	}
 	var first *folder
-	at := now.Add(24 * time.Hour)
+	at := now.Add(long)
 	for _, f := range d.folders {
+		if f.busy || slow && f.scan > slowScan {
+			continue
+		}
+		if slices.ContainsFunc(d.removed, func(o *folder) bool { return o.cfg.Overlaps(f.cfg) }) {
+			continue // removed and added again: the old one must be closed first
+		}
 		ready := f.due
 		if !f.dirty.IsZero() && f.faults == 0 {
 			local := f.dirty
@@ -310,6 +371,15 @@ func (d *Daemon) interval(f *folder) time.Duration {
 		s = d.cfg.ArdiaSeconds
 	}
 	return time.Duration(s) * time.Second
+}
+
+// rest is the pause between two checks. Listing a slow folder costs Apple and
+// this computer much more, so it rests longer.
+func (d *Daemon) rest(f *folder) time.Duration {
+	if f.scan > slowScan {
+		return max(d.interval(f), restTimes*f.scan)
+	}
+	return d.interval(f)
 }
 
 // connect returns the drive, resuming the saved session if needed. It never
@@ -376,7 +446,9 @@ func (d *Daemon) prepare(f *folder, drive remoteDrive) error {
 		d.log.Printf("%s: changes are not watched: %v", f.cfg.Path, err)
 		w = nil
 	}
+	d.mu.Lock()
 	rules := engine.Rules{AskAbove: d.cfg.AskDeletions, OnlyWholeFolder: f.cfg.IsArdia(), LargeAbove: d.cfg.AskLargeBytes}
+	d.mu.Unlock()
 	opt := engine.Options{Rules: rules}
 	if w != nil {
 		opt.Wrote = w.wrote
@@ -386,19 +458,11 @@ func (d *Daemon) prepare(f *folder, drive remoteDrive) error {
 	return nil
 }
 
-func (d *Daemon) cycle(parent context.Context, f *folder, full bool) {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
+func (d *Daemon) cycle(ctx context.Context, f *folder, full bool) {
 	d.mu.Lock()
-	d.cancel = cancel
-	f.dirty = time.Time{}
-	if !full {
-		f.last = time.Now()
-	}
+	first := full && f.st.Checked == 0
 	d.mu.Unlock()
-
 	res, err := d.sync(ctx, f, full)
-	first := full && f.st.Checked == 0 // only this loop changes it
 	d.finish(ctx, f, full, res, err)
 	if res != nil && (len(res.Done) > 0 || first) {
 		debug.FreeOSMemory() // hand a busy cycle's memory back
@@ -406,6 +470,7 @@ func (d *Daemon) cycle(parent context.Context, f *folder, full bool) {
 }
 
 func (d *Daemon) sync(ctx context.Context, f *folder, full bool) (*engine.Result, error) {
+	renewed := false
 	for try := 0; ; try++ {
 		drive, err := d.connect(ctx)
 		if err != nil {
@@ -434,21 +499,38 @@ func (d *Daemon) sync(ctx context.Context, f *folder, full bool) (*engine.Result
 			d.update(func() { f.st.Mode, f.st.Done, f.st.Total = Syncing, done, total })
 		}}
 		if !full {
-			c.ReuseWithin = d.interval(f)
+			d.mu.Lock()
+			c.ReuseWithin = d.rest(f)
+			d.mu.Unlock()
 		}
 		res := f.eng.Run(ctx, c)
-		if errors.Is(res.Err, engine.ErrAuth) && try == 0 {
-			// The session ended. The trust token usually renews it silently.
-			d.mu.Lock()
-			d.drive = nil
-			for _, o := range d.folders {
-				o.stale = true
-			}
-			d.mu.Unlock()
+		if errors.Is(res.Err, engine.ErrAuth) && d.renew(f, drive, &renewed) && try < 5 {
 			continue
 		}
 		return res, res.Err
 	}
+}
+
+// renew prepares another try after the session was refused: the trust token
+// usually renews it silently. It reports false when the session that this cycle
+// renewed was refused as well. A session that another folder's cycle renewed
+// meanwhile does not count.
+func (d *Daemon) renew(f *folder, used remoteDrive, renewed *bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f.stale = true
+	if d.drive != used {
+		return true
+	}
+	if *renewed {
+		return false
+	}
+	*renewed = true
+	d.drive = nil
+	for _, o := range d.folders {
+		o.stale = true
+	}
+	return true
 }
 
 func transient(err error) bool {
@@ -493,7 +575,10 @@ func (d *Daemon) finish(ctx context.Context, f *folder, full bool, res *engine.R
 		}
 	}
 	d.update(func() {
-		d.cancel = nil
+		f.busy, f.cancel = false, nil
+		if res != nil && res.Listed > 0 {
+			f.scan = res.Listed
+		}
 		st := &f.st
 		passing := false
 		st.Done, st.Total, st.Error, st.Failed = 0, 0, "", nil
@@ -512,7 +597,7 @@ func (d *Daemon) finish(ctx context.Context, f *folder, full bool, res *engine.R
 			}
 		}
 		if full || err != nil {
-			f.due = now.Add(d.interval(f))
+			f.due = now.Add(d.rest(f))
 		}
 		switch {
 		case stopped:

@@ -72,6 +72,13 @@ func (r *rig) until(what string, ok func(Status) bool) Status {
 
 func (r *rig) add(name string) string {
 	r.t.Helper()
+	local := r.addOnly(name)
+	r.until(name+" checked", func(s Status) bool { return s.Folders[len(s.Folders)-1].Checked > 0 })
+	return local
+}
+
+func (r *rig) addOnly(name string) string {
+	r.t.Helper()
 	top, err := r.d.Browse(context.Background(), "")
 	if err != nil {
 		r.t.Fatal(err)
@@ -82,7 +89,6 @@ func (r *rig) add(name string) string {
 			if err := r.d.AddFolder(config.Folder{RemoteID: e.ID, ParentID: e.Parent, Path: name, Local: local}); err != nil {
 				r.t.Fatal(err)
 			}
-			r.until(name+" checked", func(s Status) bool { return s.Folders[len(s.Folders)-1].Checked > 0 })
 			return local
 		}
 	}

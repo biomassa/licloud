@@ -33,7 +33,8 @@ licloud is not an Apple product. This project has no connection with Apple.
   - deletes more than 10 files in one sync, or all the files of a folder;
   - syncs a file larger than 500 MB.
 - Local changes sync after a few seconds. licloud checks iCloud for changes from other devices every
-  2 minutes. You can change this interval.
+  2 minutes. You can change this interval. It checks folders with hundreds of subfolders less often,
+  because iCloud is slow to list them.
 - It uses few resources: approximately 25 MB of memory. The window is a separate program that uses
   memory only while it is open.
 

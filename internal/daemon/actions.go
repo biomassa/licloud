@@ -35,8 +35,8 @@ func (d *Daemon) SetPaused(p bool) error {
 	d.update(func() {
 		d.cfg.Paused = p // kept across restarts
 		err = d.cfg.Save(d.path)
-		if p && d.cancel != nil {
-			d.cancel()
+		if p {
+			d.stopLocked()
 		}
 	})
 	if !p {
@@ -158,11 +158,18 @@ func (d *Daemon) SignOut() error {
 	return err
 }
 
+// stop ends the running cycles.
 func (d *Daemon) stop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.cancel != nil {
-		d.cancel()
+	d.stopLocked()
+}
+
+func (d *Daemon) stopLocked() {
+	for _, f := range d.folders {
+		if f.busy {
+			f.cancel()
+		}
 	}
 }
 
@@ -241,7 +248,6 @@ func (d *Daemon) AddFolder(f config.Folder) error {
 
 // RemoveFolder stops syncing a folder. The files stay on both sides.
 func (d *Daemon) RemoveFolder(id string) error {
-	d.stop()
 	var err error
 	d.update(func() {
 		next := d.cfg.Clone()
@@ -253,10 +259,14 @@ func (d *Daemon) RemoveFolder(id string) error {
 		d.folders = slices.DeleteFunc(d.folders, func(f *folder) bool {
 			if f.cfg.ID == id {
 				d.removed = append(d.removed, f)
+				if f.busy {
+					f.cancel()
+				}
 			}
 			return f.cfg.ID == id
 		})
 	})
+	d.poke()
 	if err != nil {
 		return err
 	}
@@ -310,17 +320,30 @@ func (d *Daemon) AnswerLarge(id, key string, sync bool) error {
 	})
 }
 
-// between runs fn in the loop, between two cycles.
-func (d *Daemon) between(ctx context.Context, fn func() error) error {
-	done := make(chan error, 1)
-	job := func() { done <- fn() }
-	d.stop()
+// alone runs fn in the loop, while no cycle runs.
+func (d *Daemon) alone(ctx context.Context, fn func() error) error {
+	j := &job{fn, make(chan error, 1)}
+	d.mu.Lock()
+	d.jobs = append(d.jobs, j) // no cycle starts from here on
+	d.stopLocked()
+	d.mu.Unlock()
+	d.poke()
 	select {
-	case d.jobs <- job:
-		return <-done
+	case err := <-j.done:
+		return err
 	case <-ctx.Done():
+	}
+	d.mu.Lock()
+	i := slices.Index(d.jobs, j)
+	if i >= 0 {
+		d.jobs = slices.Delete(d.jobs, i, i+1)
+	}
+	d.mu.Unlock()
+	d.poke()
+	if i >= 0 {
 		return ctx.Err()
 	}
+	return <-j.done // already running
 }
 
 // MoveFolder moves a synced folder to another place on this computer and goes
@@ -330,7 +353,7 @@ func (d *Daemon) MoveFolder(ctx context.Context, id, to string) error {
 		return errors.New("choose a folder on this computer")
 	}
 	to = tidy(to)
-	return d.between(ctx, func() error { return d.move(id, to) })
+	return d.alone(ctx, func() error { return d.move(id, to) })
 }
 
 func (d *Daemon) move(id, to string) error {
@@ -415,7 +438,7 @@ func (d *Daemon) SetBase(ctx context.Context, base string, move bool) error {
 		return errors.New("choose a folder on this computer")
 	}
 	base = tidy(base)
-	return d.between(ctx, func() error {
+	return d.alone(ctx, func() error {
 		if err := d.checkBase(base, move); err != nil {
 			return err
 		}
@@ -464,7 +487,7 @@ func (d *Daemon) SetLimits(l Limits) error {
 		now := time.Now()
 		for _, f := range d.folders {
 			f.stale = true // engines are built with the limits
-			if at := now.Add(d.interval(f)); f.faults == 0 && f.due.After(at) {
+			if at := now.Add(d.rest(f)); f.faults == 0 && f.due.After(at) {
 				f.due = at
 			}
 		}

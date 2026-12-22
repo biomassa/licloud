@@ -119,6 +119,8 @@ type Fake struct {
 	bundle  map[string]bool
 	short   map[string]bool
 	seq     int
+
+	slow sync.Map // folder id -> how long listing it takes
 }
 
 // NewFake starts a simulated Apple. It exists only in builds with the "fake"
@@ -182,9 +184,21 @@ func (f *Fake) find(id string) (parent string, i int) {
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
+	if strings.HasSuffix(r.URL.Path, "/retrieveItemDetailsInFolders") {
+		var ask []dict
+		decodeJSON(raw, &ask)
+		for _, a := range ask {
+			if d, ok := f.slow.Load(str(a, "drivewsid")); ok {
+				select {
+				case <-time.After(d.(time.Duration)):
+				case <-r.Context().Done():
+				}
+			}
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	raw, _ := io.ReadAll(r.Body)
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	f.bodies[r.URL.Path] = string(raw)
 	var body dict
@@ -485,6 +499,13 @@ func (f *Fake) Files(dir string) map[string]string {
 
 // SetShaky makes the next n uploads succeed but report a gateway error.
 func (f *Fake) SetShaky(n int) { f.mu.Lock(); f.shaky = n; f.mu.Unlock() }
+
+// SetSlow makes listing a folder take a while.
+func (f *Fake) SetSlow(path string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.slow.Store(f.dir(path), d)
+}
 
 // SetOffline makes every request fail with a server fault.
 func (f *Fake) SetOffline(v bool) { f.mu.Lock(); f.offline = v; f.mu.Unlock() }
