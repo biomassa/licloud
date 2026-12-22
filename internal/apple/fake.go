@@ -107,6 +107,7 @@ type Fake struct {
 	code, finalCode          string
 	bridge, already, wrongPW bool
 	trusted, valid, offline  bool
+	shaky                    int  // uploads that are stored but answered with 502
 	expired                  bool // Drive answers 421 until the next login
 	locked                   int
 	v                        *verifier
@@ -357,6 +358,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			f.folders[parent] = append(f.folders[parent], n)
 		}
 		f.content[doc] = data
+		if f.shaky > 0 {
+			f.shaky--
+			reply(502, dict{})
+			return
+		}
 		reply(200, dict{"results": []any{dict{"status": dict{"status_code": 0}, "document": dict{"document_id": doc, "etag": n["etag"]}}}})
 	case ends("/download/by_id"):
 		id := r.URL.Query().Get("document_id")
@@ -476,6 +482,9 @@ func (f *Fake) Files(dir string) map[string]string {
 	}
 	return out
 }
+
+// SetShaky makes the next n uploads succeed but report a gateway error.
+func (f *Fake) SetShaky(n int) { f.mu.Lock(); f.shaky = n; f.mu.Unlock() }
 
 // SetOffline makes every request fail with a server fault.
 func (f *Fake) SetOffline(v bool) { f.mu.Lock(); f.offline = v; f.mu.Unlock() }

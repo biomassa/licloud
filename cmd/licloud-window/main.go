@@ -84,6 +84,11 @@ func (u *ui) toast(s string) {
 
 func main() {
 	u := &ui{client: ipc.Dial(config.Socket())}
+	// GTK's partial redraws leave rows of stale pixels where text used to be.
+	// This window is small and mostly still, so it can redraw as a whole.
+	if os.Getenv("GSK_DEBUG") == "" {
+		glib.Setenv("GSK_DEBUG", "full-redraw", true)
+	}
 	u.app = adw.NewApplication(appID, gio.GApplicationFlagsNoneValue)
 	activate := func(gio.Application) {
 		if u.win == nil {
@@ -92,6 +97,7 @@ func main() {
 			u.showPage()
 		}
 		u.win.Present()
+		post(func() { glib.Unsetenv("GSK_DEBUG") }) // read by now; not for programs opened from here
 	}
 	u.app.ConnectActivate(&activate)
 	os.Exit(int(u.app.Run(1, os.Args[:1])))

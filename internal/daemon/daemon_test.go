@@ -291,3 +291,27 @@ func TestDeletionRightAfterDownloadIsNoticed(t *testing.T) {
 	}
 	r.until("the question, long before the next regular check", func(s Status) bool { return s.Mode == Question })
 }
+
+func TestPassingServerErrorIsNotAFailure(t *testing.T) {
+	r := start(t, "")
+	signIn(t, r)
+	local := r.add("Documents")
+	r.f.SetShaky(1)
+	os.WriteFile(filepath.Join(local, "big.bin"), []byte("stored anyway"), 0o644)
+	r.until("the error", func(s Status) bool {
+		if s.Mode == Problem || len(s.Folders[0].Failed) > 0 {
+			t.Fatal("shown as a failure")
+		}
+		return s.Mode == Syncing && s.Folders[0].Total == 0
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for s := r.d.Status(); s.Mode != Idle; s = r.d.Wait(ctx, s.Rev) {
+		if ctx.Err() != nil || s.Mode == Problem {
+			t.Fatal("did not recover", s)
+		}
+	}
+	if fs := r.f.Files("Documents"); len(fs) != 1 || fs["big.bin"] != "stored anyway" {
+		t.Fatal("duplicated or lost", fs)
+	}
+}

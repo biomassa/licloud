@@ -93,6 +93,7 @@ type folder struct {
 	dirty  time.Time // when the last local change settles; zero if none
 	last   time.Time // last run for a local change
 	faults int
+	shaky  int                          // cycles in a row with passing server errors on single files
 	todo   []func(*engine.Engine) error // answers, applied between cycles
 	stale  bool                         // reopen before the next cycle
 }
@@ -126,9 +127,11 @@ type Daemon struct {
 
 // Settings of the loop.
 const (
-	quiet    = 3 * time.Second  // a local change waits for silence
-	minLocal = 15 * time.Second // between two runs for local changes
-	maxWait  = 30 * time.Minute // longest pause after repeated server faults
+	quiet     = 3 * time.Second  // a local change waits for silence
+	minLocal  = 15 * time.Second // between two runs for local changes
+	shakyMax  = 3
+	shakyWait = 10 * time.Second // times the number of tries
+	maxWait   = 30 * time.Minute // longest pause after repeated server faults
 )
 
 // New prepares a daemon. notify is called whenever the status changes.
@@ -486,11 +489,20 @@ func (d *Daemon) finish(ctx context.Context, f *folder, full bool, res *engine.R
 	d.update(func() {
 		d.cancel = nil
 		st := &f.st
+		passing := false
 		st.Done, st.Total, st.Error, st.Failed = 0, 0, "", nil
 		if res != nil && err == nil {
 			st.Deletions, st.Large, st.Unsupported, st.Refused = res.Parked, res.Large, res.Unsupported, res.Refused
 			for _, p := range res.Failed {
+				if transient(p.Err) {
+					passing = true
+				}
 				st.Failed = append(st.Failed, Failure{p.Key, p.Err.Error()})
+			}
+			if passing {
+				f.shaky++
+			} else {
+				f.shaky = 0
 			}
 		}
 		if full || err != nil {
@@ -524,6 +536,17 @@ func (d *Daemon) finish(ctx context.Context, f *folder, full bool, res *engine.R
 			}
 			if len(st.Deletions) > 0 || len(st.Large) > 0 {
 				st.Mode = Question
+			}
+			if passing && f.shaky <= shakyMax {
+				// Apple often stores a file and still answers with an error. Look
+				// again soon, and only call it a failure if it goes on.
+				st.Failed = slices.DeleteFunc(st.Failed, func(x Failure) bool {
+					return slices.ContainsFunc(res.Failed, func(p engine.Problem) bool { return p.Key == x.Path && transient(p.Err) })
+				})
+				f.due = now.Add(time.Duration(f.shaky) * shakyWait)
+				if st.Mode == Idle || st.Mode == Problem && len(st.Failed) == 0 {
+					st.Mode = Syncing
+				}
 			}
 			if len(res.Retry) > 0 && f.dirty.IsZero() {
 				f.dirty = now.Add(quiet) // decide again soon
